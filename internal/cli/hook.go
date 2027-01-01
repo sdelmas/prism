@@ -132,6 +132,9 @@ func getHookPath() (string, error) {
 func generateHookScript(failOn, format string, maxFindings int) string {
 	var b strings.Builder
 	b.WriteString(hookMarkerStart + "\n")
+	// Hand back the status of the command above the section: when that was the
+	// last check of an existing hook, its failure must still block the commit.
+	b.WriteString("PRISM_PREV=$?\n")
 	fmt.Fprintf(&b, "prism review staged --fail-on %s --format %s --max-findings %d\n", failOn, format, maxFindings)
 	b.WriteString("PRISM_EXIT=$?\n")
 	b.WriteString("if [ $PRISM_EXIT -eq 1 ]; then\n")
@@ -140,6 +143,7 @@ func generateHookScript(failOn, format string, maxFindings int) string {
 	b.WriteString("elif [ $PRISM_EXIT -ge 2 ]; then\n")
 	b.WriteString("  echo \"prism: warning — review encountered an error (exit $PRISM_EXIT), allowing commit\"\n")
 	b.WriteString("fi\n")
+	b.WriteString("(exit $PRISM_PREV)\n")
 	b.WriteString(hookMarkerEnd + "\n")
 	return b.String()
 }

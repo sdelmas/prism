@@ -202,3 +202,41 @@ func TestHookInstallUninstall_ActivePath(t *testing.T) {
 		})
 	}
 }
+
+func TestReplacePrismSection_KeepsExistingStatus(t *testing.T) {
+	section := generateHookScript("high", "text", 10)
+	oldSection := hookMarkerStart + "\nprism review staged\n" + hookMarkerEnd + "\n"
+	tests := []struct {
+		name      string
+		existing  string
+		prismExit string
+		want      int
+	}{
+		{"failing check, prism passes", "#!/bin/sh\n(exit 3)\n", "0", 3},
+		{"failing check, prism errors", "#!/bin/sh\n(exit 3)\n", "2", 3},
+		{"failing check, older prism section", "#!/bin/sh\n(exit 3)\n" + oldSection, "0", 3},
+		{"failing check, prism finds", "#!/bin/sh\n(exit 3)\n", "1", 1},
+		{"passing check, prism finds", "#!/bin/sh\ntrue\n", "1", 1},
+		{"passing check, prism errors", "#!/bin/sh\ntrue\n", "2", 0},
+		{"lines after the section decide", "#!/bin/sh\nfalse\n" + oldSection + "true\n", "0", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stub := "#!/bin/sh\nexit " + tt.prismExit + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "prism"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			cmd := exec.Command("sh", "-c", replacePrismSection(tt.existing, section))
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil {
+				t.Fatalf("hook did not run: %v", err)
+			}
+			if got := cmd.ProcessState.ExitCode(); got != tt.want {
+				t.Errorf("hook exit = %d, want %d\n%s", got, tt.want, out)
+			}
+		})
+	}
+}
