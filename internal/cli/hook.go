@@ -51,6 +51,11 @@ var hookInstallCmd = &cobra.Command{
 			// No existing hook — create new file
 			content = "#!/bin/sh\n" + section
 		} else {
+			if shell, interpreter := shellHook(string(existing)); !shell {
+				fmt.Fprintf(os.Stderr, "Error: the hook at %s runs in %q, not a shell, so prism left it unchanged. Call `prism review staged` from that hook.\n", hookPath, interpreter)
+				exitCode = ExitRuntimeError
+				return nil
+			}
 			content = replacePrismSection(string(existing), section)
 		}
 
@@ -127,6 +132,33 @@ func getHookPath() (string, error) {
 	}
 	// Only the newline is git's: a relative hooks path may start with a space.
 	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+// shellHook reports whether an existing hook runs in a shell, and what its
+// first line names. The prism section is shell code: in another language it
+// is a syntax error that blocks every commit. Git runs a hook with no
+// interpreter line in sh.
+func shellHook(content string) (bool, string) {
+	line, _, _ := strings.Cut(content, "\n")
+	if !strings.HasPrefix(line, "#!") {
+		return true, "sh"
+	}
+	fields := strings.Fields(line[2:])
+	if len(fields) > 0 && filepath.Base(fields[0]) == "env" {
+		fields = fields[1:]
+		for len(fields) > 0 && strings.HasPrefix(fields[0], "-") {
+			fields = fields[1:]
+		}
+	}
+	if len(fields) == 0 {
+		return false, strings.TrimSpace(line)
+	}
+	switch name := filepath.Base(fields[0]); name {
+	case "sh", "bash", "dash", "ash", "ksh", "zsh":
+		return true, name
+	default:
+		return false, name
+	}
 }
 
 func generateHookScript(failOn, format string, maxFindings int) string {

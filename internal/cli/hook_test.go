@@ -145,18 +145,7 @@ func TestHookInstallUninstall_ActivePath(t *testing.T) {
 			t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
 			t.Setenv("GIT_CONFIG_VALUE_0", decoy)
 
-			// Inherited GIT_* settings, from a git hook or `git -c`, would point
-			// the install at a real repository or a real shared hook.
-			for _, kv := range os.Environ() {
-				if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_") {
-					t.Setenv(name, "") // restores the value after the test
-					_ = os.Unsetenv(name)
-				}
-			}
-			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-			exitCode = ExitSuccess
-			t.Cleanup(func() { exitCode = ExitSuccess })
+			isolateGit(t)
 
 			root := t.TempDir()
 			git := func(args ...string) {
@@ -198,6 +187,78 @@ func TestHookInstallUninstall_ActivePath(t *testing.T) {
 			}
 			if _, err := os.Stat(want); !os.IsNotExist(err) {
 				t.Errorf("hook still present after uninstall: %v", err)
+			}
+		})
+	}
+}
+
+// isolateGit clears inherited GIT_* settings, from a git hook or `git -c`:
+// they would point the install at a real repository or a real shared hook.
+func isolateGit(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_") {
+			t.Setenv(name, "") // restores the value after the test
+			_ = os.Unsetenv(name)
+		}
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	exitCode = ExitSuccess
+	t.Cleanup(func() { exitCode = ExitSuccess })
+}
+
+func TestHookInstall_ExistingHookInterpreter(t *testing.T) {
+	tests := []struct {
+		name      string
+		existing  string
+		installed bool
+	}{
+		{"sh", "#!/bin/sh\ntrue\n", true},
+		{"env bash", "#!/usr/bin/env bash\ntrue\n", true},
+		{"env -S bash", "#!/usr/bin/env -S bash -e\ntrue\n", true},
+		{"no interpreter line, git runs it in sh", "true\n", true},
+		{"python", "#!/usr/bin/python3\nimport sys\nsys.exit(0)\n", false},
+		{"env node", "#!/usr/bin/env node\nprocess.exit(0)\n", false},
+		{"interpreter line alone", "#!\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateGit(t)
+			root := t.TempDir()
+			for _, args := range [][]string{{"init", "-q"}, {"config", "core.hooksPath", ".githooks"}} {
+				cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			hook := filepath.Join(root, ".githooks", "pre-commit")
+			if err := os.Mkdir(filepath.Dir(hook), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hook, []byte(tt.existing), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(root)
+
+			if err := hookInstallCmd.RunE(hookInstallCmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			content, err := os.ReadFile(hook)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.installed {
+				if exitCode != ExitSuccess || !strings.Contains(string(content), hookMarkerStart) {
+					t.Errorf("not installed: exit code %d, hook:\n%s", exitCode, content)
+				}
+				return
+			}
+			if exitCode != ExitRuntimeError {
+				t.Errorf("exit code = %d, want %d", exitCode, ExitRuntimeError)
+			}
+			if string(content) != tt.existing {
+				t.Errorf("hook changed:\n%s", content)
 			}
 		})
 	}

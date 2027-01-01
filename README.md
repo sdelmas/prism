@@ -145,6 +145,8 @@ prism hook uninstall        # removes the hook
 The hook goes where git looks for it: `.git/hooks/pre-commit` of the main
 repository, also from a linked worktree, or the `core.hooksPath` directory when
 that is set. Every worktree or repository that shares that directory runs it.
+Install adds a shell section to a hook that is already there, and refuses one
+that runs in another language, such as Python.
 
 Or manually:
 
