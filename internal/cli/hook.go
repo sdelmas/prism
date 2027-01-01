@@ -51,6 +51,11 @@ var hookInstallCmd = &cobra.Command{
 			// No existing hook — create new file
 			content = "#!/bin/sh\n" + section
 		} else {
+			if shell, interpreter := shellHook(string(existing)); !shell {
+				fmt.Fprintf(os.Stderr, "Error: the hook at %s runs in %q, not a shell, so prism left it unchanged. Call `prism review staged` from that hook.\n", hookPath, interpreter)
+				exitCode = ExitRuntimeError
+				return nil
+			}
 			content = replacePrismSection(string(existing), section)
 		}
 
@@ -118,18 +123,50 @@ var hookUninstallCmd = &cobra.Command{
 	},
 }
 
+// getHookPath asks git for the pre-commit hook it runs, so linked worktrees
+// and core.hooksPath resolve as they do at commit time.
 func getHookPath() (string, error) {
-	out, err := exec.Command("git", "rev-parse", "--git-dir").Output()
+	out, err := exec.Command("git", "rev-parse", "--git-path", "hooks/pre-commit").Output()
 	if err != nil {
-		return "", fmt.Errorf("not a git repository (git rev-parse --git-dir failed)")
+		return "", fmt.Errorf("cannot resolve the pre-commit hook path, is this a git repository? (git rev-parse --git-path: %w)", err)
 	}
-	gitDir := strings.TrimSpace(string(out))
-	return filepath.Join(gitDir, "hooks", "pre-commit"), nil
+	// Only the newline is git's: a relative hooks path may start with a space.
+	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+// shellHook reports whether an existing hook runs in a shell, and what its
+// first line names. The prism section is shell code: in another language it
+// is a syntax error that blocks every commit. Git runs a hook with no
+// interpreter line in sh.
+func shellHook(content string) (bool, string) {
+	line, _, _ := strings.Cut(content, "\n")
+	if !strings.HasPrefix(line, "#!") {
+		return true, "sh"
+	}
+	fields := strings.Fields(line[2:])
+	if len(fields) > 0 && filepath.Base(fields[0]) == "env" {
+		fields = fields[1:]
+		for len(fields) > 0 && strings.HasPrefix(fields[0], "-") {
+			fields = fields[1:]
+		}
+	}
+	if len(fields) == 0 {
+		return false, strings.TrimSpace(line)
+	}
+	switch name := filepath.Base(fields[0]); name {
+	case "sh", "bash", "dash", "ash", "ksh", "zsh":
+		return true, name
+	default:
+		return false, name
+	}
 }
 
 func generateHookScript(failOn, format string, maxFindings int) string {
 	var b strings.Builder
 	b.WriteString(hookMarkerStart + "\n")
+	// Hand back the status of the command above the section: when that was the
+	// last check of an existing hook, its failure must still block the commit.
+	b.WriteString("PRISM_PREV=$?\n")
 	fmt.Fprintf(&b, "prism review staged --fail-on %s --format %s --max-findings %d\n", failOn, format, maxFindings)
 	b.WriteString("PRISM_EXIT=$?\n")
 	b.WriteString("if [ $PRISM_EXIT -eq 1 ]; then\n")
@@ -138,6 +175,7 @@ func generateHookScript(failOn, format string, maxFindings int) string {
 	b.WriteString("elif [ $PRISM_EXIT -ge 2 ]; then\n")
 	b.WriteString("  echo \"prism: warning — review encountered an error (exit $PRISM_EXIT), allowing commit\"\n")
 	b.WriteString("fi\n")
+	b.WriteString("(exit $PRISM_PREV)\n")
 	b.WriteString(hookMarkerEnd + "\n")
 	return b.String()
 }
