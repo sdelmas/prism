@@ -138,11 +138,20 @@ func TestHookInstallUninstall_ActivePath(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// A test run started from a git hook inherits these; they would
-			// point the install at the real repository.
-			for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"} {
-				t.Setenv(name, "")
-				_ = os.Unsetenv(name)
+			// What `git -c core.hooksPath=…` and GIT_CONFIG_COUNT hand down.
+			decoy := t.TempDir()
+			t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath'='"+decoy+"'")
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+			t.Setenv("GIT_CONFIG_VALUE_0", decoy)
+
+			// Inherited GIT_* settings, from a git hook or `git -c`, would point
+			// the install at a real repository or a real shared hook.
+			for _, kv := range os.Environ() {
+				if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_") {
+					t.Setenv(name, "") // restores the value after the test
+					_ = os.Unsetenv(name)
+				}
 			}
 			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
