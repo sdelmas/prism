@@ -138,9 +138,13 @@ prism review range origin/main..HEAD --format sarif --out prism.sarif --fail-on 
 Install a git pre-commit hook that runs prism on staged changes:
 
 ```bash
-prism hook install          # installs .git/hooks/pre-commit
+prism hook install          # installs the pre-commit hook git runs here
 prism hook uninstall        # removes the hook
 ```
+
+The hook goes where git looks for it: `.git/hooks/pre-commit` of the main
+repository, also from a linked worktree, or the `core.hooksPath` directory when
+that is set. Every worktree or repository that shares that directory runs it.
 
 Or manually:
 

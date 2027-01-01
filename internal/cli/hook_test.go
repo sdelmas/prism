@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -116,5 +119,77 @@ func TestReplacePrismSection_NoTrailingNewline(t *testing.T) {
 	}
 	if !strings.Contains(result, hookMarkerStart) {
 		t.Error("Section should be appended")
+	}
+}
+
+func TestHookInstallUninstall_ActivePath(t *testing.T) {
+	tests := []struct {
+		name      string
+		hooksPath string // core.hooksPath; empty leaves it unset
+		cwd       string
+		want      string
+	}{
+		{"main worktree", "", "main", "main/.git/hooks/pre-commit"},
+		{"linked worktree", "", "linked", "main/.git/hooks/pre-commit"},
+		{"relative hooks path", ".githooks", "main", "main/.githooks/pre-commit"},
+		{"relative hooks path, linked subdirectory", ".githooks", "linked/sub", "linked/.githooks/pre-commit"},
+		{"leading space in hooks path", " hooks", "main", "main/ hooks/pre-commit"},
+		{"absolute hooks path", "ABS/shared", "linked", "shared/pre-commit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A test run started from a git hook inherits these; they would
+			// point the install at the real repository.
+			for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"} {
+				t.Setenv(name, "")
+				_ = os.Unsetenv(name)
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			exitCode = ExitSuccess
+			t.Cleanup(func() { exitCode = ExitSuccess })
+
+			root := t.TempDir()
+			git := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-C", filepath.Join(root, "main")}, args...)...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			if err := os.Mkdir(filepath.Join(root, "main"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			git("init", "-q")
+			git("-c", "user.name=operator", "-c", "user.email=operator@example.test",
+				"commit", "-q", "--allow-empty", "-m", "init")
+			git("worktree", "add", "-q", "--detach", filepath.Join(root, "linked"))
+			if err := os.Mkdir(filepath.Join(root, "linked", "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tt.hooksPath != "" {
+				git("config", "core.hooksPath", strings.Replace(tt.hooksPath, "ABS", root, 1))
+			}
+			t.Chdir(filepath.Join(root, tt.cwd))
+
+			if err := hookInstallCmd.RunE(hookInstallCmd, nil); err != nil || exitCode != ExitSuccess {
+				t.Fatalf("install: err %v, exit code %d", err, exitCode)
+			}
+			want := filepath.Join(root, tt.want)
+			content, err := os.ReadFile(want)
+			if err != nil {
+				t.Fatalf("hook not installed where git runs it: %v", err)
+			}
+			if !strings.Contains(string(content), hookMarkerStart) {
+				t.Errorf("no prism section in %s", tt.want)
+			}
+
+			if err := hookUninstallCmd.RunE(hookUninstallCmd, nil); err != nil || exitCode != ExitSuccess {
+				t.Fatalf("uninstall: err %v, exit code %d", err, exitCode)
+			}
+			if _, err := os.Stat(want); !os.IsNotExist(err) {
+				t.Errorf("hook still present after uninstall: %v", err)
+			}
+		})
 	}
 }

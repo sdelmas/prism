@@ -118,13 +118,15 @@ var hookUninstallCmd = &cobra.Command{
 	},
 }
 
+// getHookPath asks git for the pre-commit hook it runs, so linked worktrees
+// and core.hooksPath resolve as they do at commit time.
 func getHookPath() (string, error) {
-	out, err := exec.Command("git", "rev-parse", "--git-dir").Output()
+	out, err := exec.Command("git", "rev-parse", "--git-path", "hooks/pre-commit").Output()
 	if err != nil {
-		return "", fmt.Errorf("not a git repository (git rev-parse --git-dir failed)")
+		return "", fmt.Errorf("cannot resolve the pre-commit hook path, is this a git repository? (git rev-parse --git-path: %w)", err)
 	}
-	gitDir := strings.TrimSpace(string(out))
-	return filepath.Join(gitDir, "hooks", "pre-commit"), nil
+	// Only the newline is git's: a relative hooks path may start with a space.
+	return strings.TrimSuffix(string(out), "\n"), nil
 }
 
 func generateHookScript(failOn, format string, maxFindings int) string {
